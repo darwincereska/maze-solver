@@ -2,6 +2,8 @@ import pygame
 from maze import Maze
 from bot import DFSBot, BFSBot, AStarBot, DijkstraBot, GreedyBranchingBot
 import time
+import threading
+from collections import deque
 
 class Game:
     def __init__(self, cols=20, rows=20, cell_size=30):
@@ -44,7 +46,9 @@ class Game:
         self.replay_index = 0
         self.show_solution = False
         self.wait_start = None
-        self.current_paths = {}
+        self.visited_cells = set()
+        self.paths_lock = threading.Lock()
+        self.running = True
         
         self.branch_colors = [
             (255, 50, 50),
@@ -52,16 +56,45 @@ class Game:
             (100, 149, 237),
             (255, 105, 180),
             (255, 215, 0),
-            (147, 112, 219),
+            (50, 255, 50),
         ]
         
         self.algo_colors = {
             "Greedy Branch": self.branch_colors,
             "DFS": [(0, 0, 255)],
             "BFS": [(255, 165, 0)],
-            "A*": [(128, 0, 128)],
+            "A*": [(50, 205, 50)],
             "Dijkstra": [(0, 255, 255)]
         }
+        
+        self.update_thread = threading.Thread(target=self._update_paths_thread, daemon=True)
+        self.update_thread.start()
+
+    def _update_paths_thread(self):
+        while self.running:
+            if not self.show_solution:
+                result = self.results[self.current_run]
+                history = result['exploration_history']
+                
+                if self.replay_index < len(history):
+                    steps_per_frame = max(5, len(history) // 300)
+                    
+                    with self.paths_lock:
+                        for _ in range(steps_per_frame):
+                            if self.replay_index >= len(history):
+                                break
+                            x, y, path, color_id = history[self.replay_index]
+                            self.visited_cells.add(((x, y), color_id))
+                            self.replay_index += 1
+                    
+                    time.sleep(0.016)
+                elif not self.show_solution:
+                    self.show_solution = True
+                    self.wait_start = time.time()
+                    with self.paths_lock:
+                        self.visited_cells.clear()
+            else:
+                time.sleep(0.01)
 
     def _cache_maze_surface(self):
         self.maze_surface = pygame.Surface((self.width, self.height))
@@ -91,12 +124,15 @@ class Game:
     def draw_paths(self):
         colors = self.algo_colors[self.current_run]
         half_cell = self.cell_size // 2
-        for path_key, path in self.current_paths.items():
-            color_id = path_key[1] if isinstance(path_key, tuple) else 0
+        
+        with self.paths_lock:
+            visited_copy = set(self.visited_cells)
+        
+        for (x, y), color_id in visited_copy:
             color = colors[color_id % len(colors)]
-            if len(path) > 1:
-                points = [(x * self.cell_size + half_cell, y * self.cell_size + half_cell) for x, y in path]
-                pygame.draw.lines(self.screen, color, False, points, 3)
+            px = x * self.cell_size + half_cell
+            py = y * self.cell_size + half_cell
+            pygame.draw.circle(self.screen, color, (px, py), 2)
 
     def draw_solution(self):
         result = self.results[self.current_run]
@@ -124,7 +160,8 @@ class Game:
         self.current_run = self.algorithms[self.current_index]
         self.show_solution = False
         self.replay_index = 0
-        self.current_paths = {}
+        with self.paths_lock:
+            self.visited_cells.clear()
 
     def run(self):
         running = True
@@ -132,24 +169,6 @@ class Game:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
-
-            result = self.results[self.current_run]
-            history = result['exploration_history']
-            
-            if not self.show_solution and self.replay_index < len(history):
-                steps_per_frame = max(50, len(history) // 60)
-                for _ in range(steps_per_frame):
-                    if self.replay_index >= len(history):
-                        break
-                    x, y, path, color_id = history[self.replay_index]
-                    path_key = (tuple(path), color_id)
-                    self.current_paths[path_key] = path
-                    self.replay_index += 1
-                
-            elif not self.show_solution:
-                self.show_solution = True
-                self.wait_start = time.time()
-                self.current_paths = {}
             
             self.draw_maze()
             self.draw_paths()
@@ -164,9 +183,11 @@ class Game:
             pygame.display.flip()
             self.clock.tick(60)
 
+        self.running = False
+        self.update_thread.join(timeout=1.0)
         pygame.quit()
 
 
 if __name__ == "__main__":
-    Game(80, 80, 10).run()
+    Game(100, 80, 10).run()
 
